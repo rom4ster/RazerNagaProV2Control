@@ -19,8 +19,12 @@
 
 #define RAZER_VID 5426
 #define NAGAV2PRO_PID 167
+#define NAGAV2PRO_WIRELESS_PID 168
+#define NAGAV3PRO_PID 0x00E7
+#define NAGAV3PRO_WIRELESS_PID 0xE8
 #define MOUSE_USAGE_PAGE  1
-#define MOUSE_USAGE 2
+#define MOUSE_USAGE_V2 2
+#define MOUSE_USAGE_V3 3
 
 #define razer_write_button(X)  razer_button_action(true, X)
 #define razer_write_button_if_not_null(X)  if (X != nullptr) {razer_button_action(true, X); }
@@ -37,6 +41,11 @@
 #define CLEAR_INTERACTION_PTR() argmap_ptr = nullptr
 
 #define tohex(X) strtol(X, NULL, 16)
+
+#define CONFIG_NAGA_V2 "v2"
+#define CONFIG_NAGA_V3 "v3"
+
+#define MAKE_CONFIG_STRING std::string config_file_str = "config" + postfix; const char* config_file = config_file_str.c_str();
 
 hid_device* dev = NULL;
 
@@ -68,7 +77,13 @@ char interaction_get(std::map<std::string, char> * m, char * argument) {
 
             // Read a full line of input
             std::getline(std::cin, input);
-            value = std::stoi(input, nullptr, 16);
+            try {
+                value = std::stoi(input, nullptr, 16);
+            }
+            catch (std::invalid_argument) {
+                return input[0];
+            }
+            
 }
 
     return value;
@@ -85,13 +100,24 @@ bool findInfo(hid_device_info** outt, hid_device_info* list, int* path) {
         while ((out = out->next) != nullptr) std::cout << out->usage_page << " " << out->usage << " " << out->interface_number << "\n";
         return false;
     }
-    out = nullptr;
     if (list == nullptr) return false;
-    out = list;
-    while (out != nullptr && out->usage_page != path[0] && out->usage != path[1]) out = out->next;
-    *outt = out;
-    return out != nullptr;
 
+    // Multiple collections can share the same usage_page/usage (this device
+    // has two matching usage=2 collections). Don't just take the first
+    // match -- walk the whole list and keep the one with the highest
+    // interface_number, since that's the one confirmed to actually support
+    // feature reports.
+    hid_device_info* best = nullptr;
+    for (hid_device_info* cur = list; cur != nullptr; cur = cur->next) {
+        if (cur->usage_page == path[0] && cur->usage == path[1]) {
+            if (best == nullptr || cur->interface_number < best->interface_number) {
+                best = cur;
+            }
+        }
+    }
+
+    *outt = best;
+    return best != nullptr;
 }
 
 
@@ -110,18 +136,24 @@ interaction * create_interaction_struct(char* name, char* question) {
 
 
 
-razer_command * razer_get_report() {
+razer_command * razer_get_report(std::string postfix) {
     
     unsigned char data [RAZER_COMMAND_LENGTH + 1];
 
     zeroarr(data, RAZER_COMMAND_LENGTH + 1);
-
-    auto res = hid_get_feature_report(dev, data, RAZER_COMMAND_LENGTH + 1);
-
     
-
+    int res = -1;
+    if (postfix != "invalid") {
+        res = hid_get_feature_report(dev, data, RAZER_COMMAND_LENGTH + 1);
+    }
+    else {
+        res = hid_read(dev, data, RAZER_COMMAND_LENGTH + 1);
+    }
+    
+    
     if (res < 0) {
-        delete[] data;
+        const wchar_t* err = hid_error(dev);
+        std::wcerr << L"hid_get_feature_report failed: " << err << std::endl;
         return nullptr;
     }
     auto ret = new unsigned char[RAZER_COMMAND_LENGTH];
@@ -129,6 +161,10 @@ razer_command * razer_get_report() {
     memcpy(ret, data+1, RAZER_COMMAND_LENGTH);
 
     return (razer_command*) ret;
+}
+
+razer_command* razer_get_report() {
+    return razer_get_report(CONFIG_NAGA_V2);
 }
 
 
@@ -205,7 +241,7 @@ void razer_button_action(bool write, button_command * button_command) {
 
     std::cout << "Success? -> " << ret << std::endl;
 
-
+   
 }
 
 
@@ -235,6 +271,30 @@ void razer_scroll_action( scroll_command* button_command) {
 
 
 }
+
+
+void razer_scroll_v3_action(scroll_command_v3* scroll_command) {
+
+    razer_command* command = new razer_command();
+    command->status = NEW;
+    command->packets_remaining = 0;
+    command->prototype = CONSTANT;
+    auto command_ptr = &scroll_command->command;
+    command->command = *((class_id*)command_ptr);
+    command->data_size = scroll_command->command == SET_SMART_REEL_SWITCH ? 0x50 : 0x02;
+    //unsigned char* cmd_data = new unsigned char[2];
+    command->data[0] = scroll_command->profile;
+    command->data[1] = scroll_command->data;
+    
+
+    
+    auto ret = razer_set_report(command);
+
+    std::cout << "Success? -> " << ret << std::endl;
+
+}
+
+
 
 button_command* keyboard_command(char profile, BUTTON_VALUES button_num, HYPERSHIFT hypershift, char hid_modifier, char hid_button) {
 
@@ -273,6 +333,21 @@ button_command* mouse_command(char profile, BUTTON_VALUES button_num, HYPERSHIFT
     
 }
 
+button_command* dpi_command(char profile, BUTTON_VALUES button_num, HYPERSHIFT hypershift, unsigned char dpi_operation) {
+    button_command* ret = new button_command;
+    ret->profile = profile;
+    ret->num = button_num;
+    ret->hypershift = hypershift;
+    ret->category = DPI_SWITCH;
+    ret->data_len = MOUSE_CATEGORY_DATA_LEN;
+    zeroarr(ret->data, 5);
+    ret->data[0] = dpi_operation;
+
+    return ret;
+
+
+}
+
 
 
 
@@ -292,6 +367,7 @@ struct scroll_command* scroll_command(char profile, unsigned char active, std::v
     return ret;
 
 }
+
 
 
 button_read * read_command(char profile, BUTTON_VALUES button_num, HYPERSHIFT hypershift) {
@@ -319,18 +395,19 @@ inline bool fexists(const std::string& name) {
 
 
 
-void init_config() {
-
-    if (!fexists("config")) {
+void init_config(std::string postfix) { 
+    MAKE_CONFIG_STRING;
+    if (!fexists(config_file)) {
         std::ofstream file;
-        file.open("config");
+        file.open(config_file);
         if (!file.is_open()) {
-            std::cerr << "Could not create config" << std::endl;
+            int x = errno;
+            std::cerr << "Could not create config ->" << x << std::endl;
             exit(-1);
         }
         file.close();
     }
-    std::ifstream file("config");
+    std::ifstream file(config_file);
     if (!file) {
         std::cerr << "Error: Unable to open file 'config'" << std::endl;
         exit(-1);
@@ -362,8 +439,9 @@ void init_config() {
     file.close();
 }
 
-void write_config() {
-    std::ofstream outFile("config");
+void write_config(std::string postfix) {
+    MAKE_CONFIG_STRING;
+    std::ofstream outFile(config_file);
     if (!outFile.is_open()) {
         std::cerr << "Failed to open file: " << "config" << std::endl;
         return;
@@ -381,8 +459,10 @@ void write_config() {
 
 }
 
-void clear_config() {
-    std::ofstream file("config", std::ios::trunc);
+void clear_config(std::string postfix) {
+    MAKE_CONFIG_STRING;
+
+    std::ofstream file(config_file, std::ios::trunc);
 
     if (!file.is_open()) {
         std::cerr << "Failed to open the file!" << std::endl;
@@ -398,7 +478,7 @@ void clear_config() {
 
 
 void init_interactions() {
-
+    interactions.push_back(INTERACTION("device", "Razer Naga V2 (2) Pro, or V3 (3) Pro?")),
     interactions.push_back(INTERACTION("mode", "Select mode, 0 for keybind 1 for scroll"));
     interactions.push_back(INTERACTION("restore", "Restore or Write Operation? 0 for restore 1 for write"));
     interactions.push_back(INTERACTION("profile", "Which Profile (0 for non persist profile)"));
@@ -415,22 +495,55 @@ void init_interactions() {
     interactions.push_back(INTERACTION("bind_modifier", "What modifier would you apply to your bind? (0 for null)"));
     interactions.push_back(INTERACTION("bind_key", "What do you wish to bind this too?"));
 
+    interactions.push_back(INTERACTION("tact_enable", "Enable Tactile Scroll? (Y/N)"));
+    interactions.push_back(INTERACTION("free_enable", "Enable Free Spin? (Y/N)"));
+    interactions.push_back(INTERACTION("prec_enable", "Enable Precision Tactile? (Y/N)"));
+    interactions.push_back(INTERACTION("scroll_mode", "Choose Scroll Mode (Tactile = 0, FreeSpin = 1, Precision = 2)"));
+    interactions.push_back(INTERACTION("enable_smartreel", "Enable Smart Reel? (Y/N)"));
+    interactions.push_back(INTERACTION("smartreel_level", "Set Smart Reel Level, LOW = 0, MEDIUM_LOW = 1, MEDIUM = 2, MEDIUM_HIGH = 3, HIGH =4"));
+    interactions.push_back(INTERACTION("enable_smart_acceleration", "Enable Smart Acceleration? (Y/N)"));
+    interactions.push_back(INTERACTION("acceleration_level", "Set Smart Acceleration Level, LOW = 0, MEDIUM_LOW = 1, MEDIUM = 2, MEDIUM_HIGH = 3, HIGH =4"));
+
+
 
 }
 
 
 
 
-void init() {
+void init(std::string postfix) {
     if (dev != NULL) {
         return;
     }
-    init_interactions();
-    init_config();
+    
+
+    init_config(postfix);
+    
+
+    unsigned short PID_WIRED = -1;
+    unsigned short PID_WIRELESS = -1;
+    unsigned short USAGE = -1;
+    if (postfix == CONFIG_NAGA_V2) {
+        PID_WIRED = NAGAV2PRO_PID;
+        PID_WIRELESS = NAGAV2PRO_WIRELESS_PID;
+        USAGE = MOUSE_USAGE_V2;
+    }
+    else {
+        PID_WIRED = NAGAV3PRO_PID;
+        PID_WIRELESS = NAGAV3PRO_WIRELESS_PID;
+        USAGE = MOUSE_USAGE_V3;
+    }
+
+ 
     hid_device_info* info = NULL;
-    auto info_list = hid_enumerate(RAZER_VID, NAGAV2PRO_PID);
-    int nums[]{ MOUSE_USAGE_PAGE, MOUSE_USAGE };
+    auto info_list = hid_enumerate(RAZER_VID, PID_WIRED);
+    int nums[]{ MOUSE_USAGE_PAGE, USAGE }; //TODO make sure these r same for v2/v3
     bool found = findInfo(&info, info_list, nums);
+    if (!found) {
+        info = NULL;
+        info_list = hid_enumerate(RAZER_VID, PID_WIRELESS);
+        found = findInfo(&info, info_list, nums);
+    }
     if (!found) {
         std::cerr << "Device Info For Page " << nums[0] << " and Usage" << nums[1] << " NOT FOUND" << std::endl;
         exit(-1);
@@ -477,7 +590,7 @@ std::map<std::string, char> * parse_args(int argc, char ** argv) {
 
 
 
-void interact(std::map<std::string, char> * args) {
+void interact(std::map<std::string, char> * args, std::string postfix) {
 
     button_command* cmd = nullptr;
     
@@ -485,8 +598,8 @@ void interact(std::map<std::string, char> * args) {
 
     char mode = INTERACTION_GET("mode");
     
-
-    if (mode == 1) {
+    
+    if (mode == 1 && postfix == CONFIG_NAGA_V2) {
 
         char profile = INTERACTION_GET("profile");
         char stage = INTERACTION_GET("stage");
@@ -496,7 +609,7 @@ void interact(std::map<std::string, char> * args) {
         char stage4 = INTERACTION_GET("stage4");
         char stage5 = INTERACTION_GET("stage5");
         char stage6 = INTERACTION_GET("stage6");
-
+        
         std::vector<SCROLL_STAGE> vec { (SCROLL_STAGE) stage1, (SCROLL_STAGE) stage2, (SCROLL_STAGE) stage3,(SCROLL_STAGE) stage4, (SCROLL_STAGE) stage5, (SCROLL_STAGE) stage6};
         // Use std::remove to move all zeros to the end of the vector
         auto new_end = std::remove(vec.begin(), vec.end(), 0);
@@ -514,6 +627,100 @@ void interact(std::map<std::string, char> * args) {
         
 
     }
+
+    if (mode == 1 && postfix == CONFIG_NAGA_V3) {
+
+        char profile = INTERACTION_GET("profile");
+        
+        char tact_enable = static_cast<char>(std::tolower(INTERACTION_GET("tact_enable")));
+        char free_enable = static_cast<char>(std::tolower(INTERACTION_GET("free_enable")));
+        char prec_enable = static_cast<char>(std::tolower(INTERACTION_GET("prec_enable"))); 
+
+        char mode_allowed_num_inv = ((tact_enable == 'y' ? TACT : 0x0) | (free_enable == 'y' ? FREE : 0x0) | (prec_enable == 'y' ? PREC : 0x0));
+        char mode_allowed_num = 0x7 - mode_allowed_num_inv;
+
+        char scroll_mode = INTERACTION_GET("scroll_mode");
+        char scnum = std::pow(2, scroll_mode);
+        // Multiply by 2 to get the 100, 010, or 001. Then AND with current allowed mode (before it was subtracted from 0x7). The mask will result in ZERO if you try to enable a disabled mode
+        if (( scnum & mode_allowed_num_inv) == 0x0) {
+            std::cout << "CANNOT ENABLE" << scroll_mode << "for scroll allowed number" << mode_allowed_num << std::endl;
+            exit(-1);
+        } 
+
+        char smart_reel_enable = static_cast<char>(std::tolower(INTERACTION_GET("enable_smartreel")));
+        char smartreel_level = -1;
+        if (smart_reel_enable == 'y') {
+            smartreel_level = INTERACTION_GET("smartreel_level");
+        }
+
+
+        char smart_acceleration_enable = static_cast<char>(std::tolower(INTERACTION_GET("enable_smart_acceleration")));
+        char smartaccel_level = -1;
+        if (smart_acceleration_enable == 'y') {
+            smartaccel_level = INTERACTION_GET("acceleration_level");
+        }
+
+
+        scroll_command_v3* scrallowed = new scroll_command_v3();
+        scrallowed->command = SET_ALLOWED_MODES;
+        scrallowed->profile = profile;
+        scrallowed->data = mode_allowed_num_inv;
+
+        scroll_command_v3* scrmode = new scroll_command_v3();
+        scrmode->command = SET_MODE;
+        scrmode->profile = profile;
+        scrmode->data = scroll_mode;
+
+        scroll_command_v3* scrsmartreelen = new scroll_command_v3();
+        scrsmartreelen->command = SET_SMART_REEL_SWITCH;
+        scrsmartreelen->profile = profile;
+        scrsmartreelen->data = smart_reel_enable == 'y' ? ON : OFF;
+
+        scroll_command_v3* scrsmartreel = new scroll_command_v3();
+        scrsmartreel->command = SET_SMART_REEL;
+        scrsmartreel->profile = profile;
+        scrsmartreel->data = smartreel_level;
+
+        scroll_command_v3* scrsmartaccelen = new scroll_command_v3();
+        scrsmartaccelen->command = SET_SCROLL_ACCELERATION_ENABLE;
+        scrsmartaccelen->profile = profile;
+        scrsmartaccelen->data = smart_acceleration_enable == 'y' ? ON : OFF;
+
+        scroll_command_v3* scrsmartaccel = new scroll_command_v3();
+        scrsmartaccel->command = SET_SCROLL_ACCELERATION;
+        scrsmartaccel->profile = profile;
+        scrsmartaccel->data = smartaccel_level;
+
+        razer_scroll_v3_action(scrallowed);
+        razer_scroll_v3_action(scrmode);
+
+        razer_scroll_v3_action(scrsmartreelen);
+        if (smart_reel_enable == 'y')
+        {
+            razer_scroll_v3_action(scrsmartreel);
+        }
+
+        
+        razer_scroll_v3_action(scrsmartaccelen);
+        if (smart_acceleration_enable == 'y')
+        {
+            razer_scroll_v3_action(scrsmartaccel);
+        }
+
+
+        CLEAR_INTERACTION_PTR();
+        return;
+
+        // READY FOR TESTING FAHHHH
+        
+
+
+
+
+    }
+
+
+
 
 
     char restore = INTERACTION_GET("restore");
@@ -549,6 +756,12 @@ void interact(std::map<std::string, char> * args) {
             if (category == 0x1) {
                 cmd  = mouse_command(profile, (BUTTON_VALUES)button, hypershift == 0 ? OFF : ON, (BINDABLE_MOUSE_BUTTONS)bind);
             }
+
+            if (category == 0x6) {
+                cmd = dpi_command(profile, (BUTTON_VALUES) button, hypershift == 0 ? OFF : ON, (unsigned char) bind);
+            }
+
+
             
             razer_write_button_if_not_null(cmd);
         }
@@ -597,8 +810,8 @@ void interact(std::map<std::string, char> * args) {
             }
         }
         config.push_back(charList); 
-        clear_config();
-        write_config();
+        clear_config(postfix);
+        write_config(postfix);
         
 
         razer_write_button_if_not_null(cmd);
@@ -614,17 +827,156 @@ void interact(std::map<std::string, char> * args) {
 
 
 
+
+
+#pragma pack(push, 1)
+struct razer_commandd {
+    unsigned char status;            // 0x00 new, 0x01 busy, 0x02 success, 0x03 fail...
+    unsigned char transaction_id;
+    unsigned short remaining_packets;
+    unsigned char protocol_type;     // always 0x00
+    unsigned char data_size;         // length of arguments actually used
+    unsigned char command_class;
+    unsigned char command_id;
+    unsigned char arguments[80];
+    unsigned char crc;
+    unsigned char reserved;          // always 0x00
+};
+#pragma pack(pop)
+static_assert(sizeof(razer_commandd) == RAZER_COMMAND_LENGTH, "layout mismatch");
+
+// Verified against your capture: crc = XOR of bytes[2..87]
+// (remaining_packets, protocol_type, data_size, command_class, command_id, arguments)
+unsigned char razer_crc(razer_commandd* cmd) {
+    unsigned char* raw = (unsigned char*)cmd;
+    unsigned char crc = 0;
+    for (int i = 2; i < 88; i++) {
+        crc ^= raw[i];
+    }
+    return crc;
+}
+
+razer_commandd* razer_make_command(unsigned char command_class, unsigned char command_id,
+    const unsigned char* args, unsigned char arg_len,
+    unsigned char transaction_id) {
+    auto* cmd = new razer_commandd();
+    zeroarr((unsigned char*)cmd, sizeof(razer_commandd));
+
+    cmd->status = 0x00;             // New Command
+    cmd->transaction_id = transaction_id;
+    cmd->remaining_packets = 0;
+    cmd->protocol_type = 0x00;
+    cmd->data_size = arg_len;
+    cmd->command_class = command_class;
+    cmd->command_id = command_id;
+    if (args && arg_len > 0) {
+        memcpy(cmd->arguments, args, arg_len);
+    }
+    cmd->crc = razer_crc(cmd);
+    cmd->reserved = 0x00;
+
+    return cmd;
+}
+
+bool razer_send_report(razer_commandd* cmd) {
+    unsigned char data[RAZER_COMMAND_LENGTH + 1];
+    zeroarr(data, RAZER_COMMAND_LENGTH + 1);
+    data[0] = 0x00; // Report ID (matches wValue's ReportID in the capture)
+    memcpy(data + 1, cmd, RAZER_COMMAND_LENGTH);
+
+    int res = hid_send_feature_report(dev, data, RAZER_COMMAND_LENGTH + 1);
+    if (res < 0) {
+        const wchar_t* err = hid_error(dev);
+        std::wcerr << L"hid_send_feature_report failed: " << err << std::endl;
+        return false;
+    }
+    return true;
+}
+
+void test_scroll_mode_command() {
+    unsigned char args[] = { 0x01, 0x07 };
+    razer_commandd* cmd = razer_make_command(0x15, 0x0b, args, sizeof(args), 0x1d);
+    
+    if (!razer_send_report(cmd)) {
+        std::cerr << "SET_REPORT failed\n";
+        delete cmd;
+        return;
+    }
+
+    for (int attempt = 0; attempt < 5; attempt++) {
+        
+
+        razer_command* reply = razer_get_report("valid");
+        if (!reply) {
+            std::cerr << "GET_REPORT failed\n";
+            break;
+        }
+
+        std::cout << "status=0x" << std::hex << (int)reply->status
+            << " class=0x" << (int)reply->command.command_class
+            << " id=0x" << (int)reply->command.id
+            << std::dec << std::endl;
+
+        bool done = (reply->status != 0x00);
+        delete[](unsigned char*)reply; // matches how razer_get_report allocated it
+        if (done) break;
+    }
+
+    delete cmd;
+}
+
 int main(int argc, char ** argv )
 {
    // std::cout << "Hello World!\n";
-    init();
+    init_interactions();
+
+    std::map<std::string, char> * argmap = parse_args(argc, argv);
+    std::string postfix = "";
+    if (argmap != nullptr) {
+        auto devType = argmap->find("device");
+        if (devType != argmap->end()) {
+            switch (devType->second) {
+            case '2':
+                postfix = CONFIG_NAGA_V2;
+                break;
+            case '3':
+                postfix = CONFIG_NAGA_V3;
+                break;
+            default:
+                std::cerr << "INVALID device type, needs: 2, or 3" << std::endl;
+            }
+        } 
+    }
+    auto args = argmap;
+    SET_INTERACTION_PTR(args);
     
-    interact(parse_args(argc, argv));
-    auto tst  = razer_get_report();
-    std::cout << (int)tst->status << " " << (int)tst->tid << " " << (int)tst->command.command_class << (int)tst->command.id << std::endl;
+    if (postfix == "") {
+        char device_interact = INTERACTION_GET("device");
+        switch (device_interact) {
+        case 2:
+            postfix = CONFIG_NAGA_V2;
+            break;
+        case 3:
+            postfix = CONFIG_NAGA_V3;
+            break;
+        default:
+            std::cerr << "INVALID device type, needs: 2, or 3" << std::endl;
+        }
+    }
+
+    args->erase("device");
+  
+    init(postfix);
+
+    //quit();
     
-    quit();
-    exit(-1);
+    interact(args, postfix);
+   // auto tst  = razer_get_report(postfix);
+    //std::cout << (int)tst->status << " " << (int)tst->tid << " " << (int)tst->command.command_class << (int)tst->command.id << std::endl;
+    
+    //test_scroll_mode_command();
+   //quit();
+    //exit(-1);
 
     razer_command command;
     class_id* cmdid = new class_id;
@@ -649,7 +1001,7 @@ int main(int argc, char ** argv )
     //command.reserved = CONSTANT;
     //memcpy(&command.data, data2, sizeof(data));
 
-    razer_set_report(&command);
+    //razer_set_report(&command);
 
 
 

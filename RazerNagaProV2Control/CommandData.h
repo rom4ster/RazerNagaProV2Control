@@ -78,6 +78,8 @@ enum  BUTTON_VALUES : unsigned char
 	SCROLL_DOWN = 0x0a,
 	SCROLL_LEFT = 0x34,
 	SCROLL_RIGHT = 0x35,
+	THIRD_CLICK = 0x39,
+	UNDERSCROLL_BOTTOM = 0x80
 
 
 };
@@ -135,6 +137,37 @@ enum SCROLL_STAGE : unsigned char {
 
 };
 
+enum SCROLL_V3_COMMAND : unsigned short {    // Write all the values in reversed order due to translation. 
+	SET_MODE                         = 0x3002,
+	SET_ALLOWED_MODES                = 0x0B15,
+	SET_SMART_REEL                   = 0x2302,
+	SET_SMART_REEL_SWITCH            = 0x1702,
+	SET_SCROLL_ACCELERATION          = 0x2202,
+	SET_SCROLL_ACCELERATION_ENABLE   = 0x1602
+};
+
+enum SCROLL_V3_TYPE : unsigned char {
+	TACTILE   = 0x0,
+	FREESPIN  = 0x1,
+	PRECISION = 0x2 
+};
+
+enum SCROLL_V3_SLIDER_NUM : unsigned char {
+	LOW         = 0x0,
+	MEDIUM_LOW  = 0x1,
+	MEDIUM      = 0x2,
+	MEDIUM_HIGH = 0x3,
+	HIGH        = 0x4,
+};
+
+enum SCROLL_V3_ALLOWED_MODES : unsigned char {
+	TACT = 0x1,
+	FREE = 0x2,
+	PREC = 0x4,
+
+};
+
+
 
 
 typedef struct button_command {
@@ -160,6 +193,24 @@ typedef struct scroll_command {
 
 } scroll_command;
 
+//determine size outside of struct
+typedef struct scroll_command_v3 {
+	SCROLL_V3_COMMAND command;
+	unsigned char profile;
+	unsigned char data;
+
+} scroll_command_v3;
+
+
+
+
+typedef struct scroll_v3_mode_allows {
+public:
+	bool tactile;
+	bool freespin;
+	bool precision;
+
+} scroll_v3_mode_allows;
 
 
 
